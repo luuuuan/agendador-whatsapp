@@ -3,6 +3,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
 } from 'baileys';
 import pino from 'pino';
@@ -14,9 +15,18 @@ const logger = pino({ level: process.env.LOG_LEVEL || 'warn' });
 // status: desconectado | iniciando | aguardando_qr | conectado
 const sessoes = new Map();
 
-let versaoWA;
+// Versão do WhatsApp Web que o servidor diz ser. Se ficar velha, o WhatsApp recusa a conexão
+// com o código 405. Por isso lê a versão atual direto do web.whatsapp.com (a publicada pelo
+// Baileys fica pra trás) e renova a cada 6 horas ou quando aparece um 405.
+let versaoWA, versaoEm = 0;
 async function versao() {
-  if (!versaoWA) versaoWA = (await fetchLatestBaileysVersion().catch(() => ({}))).version;
+  if (versaoWA && Date.now() - versaoEm < 6 * 3600_000) return versaoWA;
+  const web = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  const v = web?.isLatest ? web.version : (await fetchLatestBaileysVersion().catch(() => ({}))).version;
+  if (v) {
+    if (String(v) !== String(versaoWA)) console.log(`Versão do WhatsApp Web: ${v.join('.')}${web?.isLatest ? '' : ' (reserva do Baileys)'}`);
+    versaoWA = v; versaoEm = Date.now();
+  }
   return versaoWA;
 }
 
@@ -69,6 +79,7 @@ export async function conectar(usuarioId) {
       sessao.status = 'desconectado';
       sessao.qr = null;
       const codigo = lastDisconnect?.error?.output?.statusCode;
+      if (codigo === 405) versaoEm = 0; // versão recusada: busca de novo na próxima tentativa
 
       if (sessao.encerrada) return; // o próprio usuário desconectou pelo painel
 
